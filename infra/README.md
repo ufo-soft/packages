@@ -2,9 +2,12 @@
 
 The AWS side of https://packages.ufosoft.app, all in `main.tf`:
 
-- the host bucket, private behind CloudFront, with its ACM certificate and A/AAAA records;
+- the host bucket, private behind CloudFront, with its ACM certificate and A/AAAA records. Its
+  policy refuses a write without `If-None-Match` outside the keys, indexes and feeds
+  (`mutable_paths`), so a published file cannot be replaced;
 - the staging bucket that app releases upload to, which drops files after 30 days;
-- the bucket that holds reprepro's database between runs;
+- the bucket that holds reprepro's database (`db/`) and each app's newest version
+  (`versions/<app>`) between runs;
 - the Secrets Manager secret for the GPG signing key;
 - the roles of the publish workflow's check and publish jobs.
 
