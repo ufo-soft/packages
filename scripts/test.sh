@@ -129,7 +129,7 @@ run() {
     if [[ $name != latest*.yml && -f $t/host/$key ]]; then put "$t/host/$key" "$w/host/$key"; fi
   done < <(tools '/repo/scripts/route.sh work/staged')
   tools 'export GNUPGHOME=$(mktemp -d); gpg --batch --quiet --import /t/secret.asc 2>/dev/null
-    /repo/scripts/publish.sh /t/work'
+    /repo/scripts/publish.sh work'
   "$repo/scripts/verify.sh" "$w"
 
   put "$w/state/versions/$APP" "$t/state/versions/$APP"
