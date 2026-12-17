@@ -48,24 +48,29 @@ tools 'export GNUPGHOME=$(mktemp -d)
 export PUBLIC_KEY=/t/public.asc
 
 # stage APP VERSION [SALT]: a deb and an rpm for both architectures, plus an AppImage and a feed for
-# alpha. SALT changes the content but not the version.
+# alpha. SALT changes the content but not the version. DEB_NAME, DEB_FIELD, RPM_NAME and RPM_TAG
+# put another name or an extra line in the packages, whose file names stay the same.
 stage() {
   local dir=$t/staging/$1/$2
   rm -rf "$dir" && mkdir -p "$dir"
-  tools "dir=/t/staging/$1/$2 name=ufotest-$1 version=$2 salt='${3:-}'"'
+  tools "dir=/t/staging/$1/$2 name=ufotest-$1 version=$2 salt='${3:-}'
+    deb_name='${DEB_NAME:-ufotest-$1}' deb_field='${DEB_FIELD:-}'
+    rpm_name='${RPM_NAME:-ufotest-$1}' rpm_tag='${RPM_TAG:-}'"'
     work=$(mktemp -d)
     for arch in amd64 arm64; do
       mkdir -p $work/$arch/DEBIAN $work/$arch/usr/bin
       printf "#!/bin/sh\necho %s %s %s\n" $name $version "$salt" >$work/$arch/usr/bin/$name
       chmod 755 $work/$arch/usr/bin/$name
-      printf "Package: %s\nVersion: %s\nArchitecture: %s\nSection: misc\nPriority: optional\nMaintainer: Test <test@example.invalid>\nDescription: test package\n" \
-        $name $version $arch >$work/$arch/DEBIAN/control
+      printf "Package: %s\nVersion: %s\nArchitecture: %s\nSection: misc\nPriority: optional\nMaintainer: Test <test@example.invalid>\nDescription: test package\n%s" \
+        $deb_name $version $arch "${deb_field:+$deb_field
+}" >$work/$arch/DEBIAN/control
       dpkg-deb -Zxz --root-owner-group --build $work/$arch $dir/${name}_${version}_$arch.deb >/dev/null
     done
     cat >$work/spec <<SPEC
-Name: $name
+Name: $rpm_name
 Version: $version
 Release: 1
+$rpm_tag
 Summary: test package
 License: MIT
 %description
@@ -79,7 +84,7 @@ SPEC
     for arch in x86_64 aarch64; do
       rpmbuild -bb --quiet --target $arch --define "_topdir $work/rpm" \
         --define "_build_id_links none" $work/spec >/dev/null 2>&1
-      cp $work/rpm/RPMS/$arch/$name-$version-1.$arch.rpm $dir/
+      cp $work/rpm/RPMS/$arch/$rpm_name-$version-1.$arch.rpm $dir/$name-$version-1.$arch.rpm
     done'
   if [[ $1 == alpha ]]; then
     echo "AppImage $2 ${3:-}" >"$dir/Alpha-$2.AppImage"
@@ -93,6 +98,7 @@ name: Test $app
 description: Test app
 homepage: https://example.invalid
 channels: [apt, dnf]
+packages: [ufotest-$app]
 files:
   - ufotest-${app}_{version}_amd64.deb
   - ufotest-${app}_{version}_arm64.deb
@@ -110,7 +116,7 @@ run() {
   local w=$t/work key name
   rm -rf "$w" && mkdir -p "$w/check" "$w/staged" "$w/state" "$w/host/rpm"
   if [[ -d $t/staging/$APP/$VERSION ]]; then cp -pR "$t/staging/$APP/$VERSION/." "$w/check/"; fi
-  tools '/repo/scripts/check.sh && /repo/scripts/check.sh work/check work/sums.check' >/dev/null
+  tools '/repo/scripts/check.sh && /repo/scripts/check.sh work/check work/sums.check' >"$t/summary"
   ${BETWEEN:-true}
 
   cp -pR "$t/staging/$APP/$VERSION/." "$w/staged/"
@@ -178,6 +184,9 @@ stage alpha 1.0.0
 run alpha 1.0.0
 expect_index 'ufotest-alpha 1.0.0 amd64' 'ufotest-alpha 1.0.0 arm64' \
   ufotest-alpha-1.0.0-1.aarch64.rpm ufotest-alpha-1.0.0-1.x86_64.rpm
+for package in 'ufotest-alpha 1.0.0 (amd64)' 'ufotest-alpha 1.0.0 (x86_64)'; do
+  grep -qF "| $package |" "$t/summary" || fail "the summary does not show $package"
+done
 [[ -f $t/host/downloads/alpha/Alpha-1.0.0.AppImage ]] || fail "the AppImage is missing"
 grep -q '1.0.0' "$t/host/downloads/alpha/latest-linux.yml" || fail "the feed is missing"
 ok "first publish"
@@ -240,6 +249,20 @@ staged=$t/staging/alpha/1.3.0
 BETWEEN="cp $staged/ufotest-alpha_1.3.0_arm64.deb $staged/ufotest-alpha_1.3.0_amd64.deb" \
   expect_error 'the staged files changed after the check job' alpha 1.3.0
 ok "a file that changes between the two jobs stops the run"
+
+# bad_package ERROR [VARIABLE=VALUE]: a package that check.sh refuses, staged under a listed name.
+bad_package() {
+  (export "${2?}" && stage alpha 1.3.0)
+  expect_error "$1" alpha 1.3.0
+}
+bad_package "is package 'xdg-utils', which apps/alpha.yml does not list" DEB_NAME=xdg-utils
+bad_package "is package 'xdg-utils', which apps/alpha.yml does not list" RPM_NAME=xdg-utils
+bad_package "has source 'xdg-utils', not its own name" 'DEB_FIELD=Source: xdg-utils'
+bad_package 'is marked essential' 'DEB_FIELD=Essential: yes'
+bad_package 'sets epoch 9' 'RPM_TAG=Epoch: 9'
+bad_package 'obsoletes or supplements another package: tree' 'RPM_TAG=Obsoletes: tree'
+bad_package 'obsoletes or supplements another package: tree' 'RPM_TAG=Supplements: tree'
+ok "a package with another name, or that could reach machines without the app, stops the run"
 
 before=$(immutable)
 mv "$t/staging/alpha/1.2.0" "$t/published"

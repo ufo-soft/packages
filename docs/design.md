@@ -37,12 +37,15 @@ name: Starman
 description: Run and watch many browser sessions at once
 homepage: https://starman.ufosoft.app
 channels: [homebrew, apt, dnf, aur, winget]
+packages: [starman]
 files:
   - Starman-{version}-arm64.dmg
   - Starman-{version}-x86_64.AppImage
 ```
 
 - A run stops if a listed file is missing or an unlisted file is present.
+- `packages` names the Linux packages the app may publish. A run stops on any other name, and on a
+  package marked to install on, or replace something on, machines without the app.
 - The version has to be `X.Y.Z`. Release candidates are never published.
 - Adding an app takes one pull request: its file, and its upload role in the Terraform.
 
@@ -189,7 +192,7 @@ package and open the winget pull requests is not decided.
 ## Known limits
 
 - The approver is the check on what an app's repository uploads. A compromised app build can stage
-  a bad file, and the file list shows names and checksums, not what is inside.
+  a bad file. The list shows names, package names and checksums, not what the app itself does.
 - The AppImage and the Linux packages carry no signature from the app's own build. The packages
   are signed here. The AppImage is not signed, so its updates rely on HTTPS and on who can write
   to the host.
