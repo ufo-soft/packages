@@ -1,7 +1,9 @@
 # Design
 
-**Status:** proposed 2026-12-17. Nothing here is built. "Agreed" sections were decided before this
-record was written. "Proposed" sections are open to change in review.
+**Status:** proposed 2026-12-17. Build step 1 (Terraform and the key) is applied. Step 2 (the
+publish workflow for downloads, apt and dnf) is written and passes `scripts/test.sh`; it has not
+run on GitHub or AWS. "Agreed" sections were decided before this record was written. "Proposed"
+sections are open to change in review. "Settled" marks what step 2 decided.
 
 This repository publishes UFO Soft's apps to `packages.ufosoft.app` and updates their listings in
 Homebrew, the AUR and winget. App repositories build and sign their own installers. This
@@ -54,18 +56,31 @@ files:
 
 ## The host
 
-`packages.ufosoft.app` is a private S3 bucket behind CloudFront. The layout is a proposal:
+`packages.ufosoft.app` is a private S3 bucket behind CloudFront. The layout (settled):
 
-| Path                           | Holds                                                               |
-| ------------------------------ | ------------------------------------------------------------------- |
-| `/ufosoft.asc`, `/ufosoft.gpg` | The public key, in both encodings                                   |
-| `/apt/`                        | The apt repository, with its packages under `pool/`                 |
-| `/rpm/`                        | The dnf repository and `ufosoft.repo`                               |
-| `/downloads/<app>/`            | Installers for macOS and Windows, the AppImage, and the update feed |
+| Path                           | Holds                                                                   |
+| ------------------------------ | ----------------------------------------------------------------------- |
+| `/ufosoft.asc`, `/ufosoft.gpg` | The public key, in both encodings                                       |
+| `/apt/`                        | The apt repository: indexes under `dists/`, packages under `pool/`      |
+| `/rpm/`                        | The dnf repository: `repodata/`, `packages/` and `ufosoft.repo`         |
+| `/downloads/<app>/`            | Installers for macOS and Windows, the AppImage, the feeds `latest*.yml` |
 
-Files that never change are cached for a year. Indexes and feeds are revalidated on every request.
-Within a run, packages and installers upload first and the indexes and feeds last, so an index
-never names a file that is not there yet.
+Files that never change are cached for a year and marked immutable. Indexes, feeds, the keys and
+`ufosoft.repo` are sent with `no-cache`, and the run clears them from CloudFront. The host bucket's
+policy refuses a write without `If-None-Match` to any path except those, so S3 itself keeps a
+published file from being replaced.
+
+Within a run (settled), uploads go in this order. A failure between any two steps is finished by
+running the same version again, since each step repeats without harm.
+
+1. The version, as the app's newest, in the reprepro bucket. From here an older version is
+   refused, even if this run stops.
+2. Packages and installers, each with `If-None-Match: *`.
+3. reprepro's database. A later run of any app then indexes these debs, which are already up.
+   Stored after the indexes instead, a failed store would let the next app's run drop them.
+4. The indexes, each repository's top file (`Release`, `InRelease`, `repomd.xml`) last, so an
+   index never names a file that is not there yet.
+5. The feeds.
 
 ## Linux repositories
 
@@ -74,15 +89,25 @@ they need no scripts that change system settings as root. The download page show
 and the AppImage, which updates itself. It does not offer a bare deb or rpm, because someone who
 installs one gets no updates.
 
-Proposed tooling:
+Tooling (settled):
 
-- **apt:** `reprepro`. It keeps a database between runs, stored in its own private bucket. It
-  signs the index, which lists every package's checksum.
-- **dnf:** `createrepo_c`, over the newest rpm of every app. Each rpm is signed with `rpmsign` and
-  the index with `gpg`. `ufosoft.repo` turns on both checks, `gpgcheck` and `repo_gpgcheck`.
+- **apt:** `reprepro`, suite `stable`, component `main`, amd64 and arm64. It keeps a database
+  between runs, stored in its own private bucket. It signs the index, which lists every package's
+  checksum. By default it keeps one version of a package per architecture, so a new version
+  replaces the old one in the index. It needs no earlier deb present: it drops the old one from
+  its database and logs it as not found, and the host keeps the file. A deb it already holds is
+  skipped, and a different deb under the same version is refused.
+- **dnf:** `createrepo_c` indexes the new rpms, then `mergerepo_c --method nvr` merges that with
+  the host's current `repodata/`, keeping the newest rpm of every app. It reads only metadata, so
+  other apps' rpms need not be present. Each rpm is signed with `rpmsign` and `repomd.xml` with
+  `gpg`. `ufosoft.repo` turns on both checks, `gpgcheck` and `repo_gpgcheck`. Signing changes only
+  an rpm's signature header, so a rerun compares header and payload digests with the host's copy
+  and indexes that copy.
 - **Test before publishing:** the run serves the new repositories locally, then installs the app
-  from them with apt in an Ubuntu container and with dnf in a Fedora container. Both check
-  signatures against the public key users have.
+  from them with apt in an Ubuntu container and with dnf in a Fedora container, with the setup
+  commands in the README. Both check signatures against the public key users have.
+- **The newest version** of each app is a file in the reprepro bucket, `versions/<app>`. A run
+  refuses a version older than it.
 
 ## The signing key (agreed)
 
@@ -117,7 +142,8 @@ approval and runs only from `main`. Proposed settings for it:
 - Any organization owner can approve, including the person who started the run.
 - Administrators cannot skip the approval. GitHub lets them by default.
 - One run at a time, with later runs waiting. GitHub cancels a waiting run by default when another
-  one is queued.
+  one is queued. Settled: `concurrency` with `queue: max`, which GitHub documents as up to 100
+  waiting runs, started in order.
 - The publish workflow cannot be called from another workflow.
 - The publish job uses no third-party action except GitHub's checkout and AWS's credentials
   action, both pinned to a commit.
@@ -154,7 +180,8 @@ package and open the winget pull requests is not decided.
 
 1. Terraform: the buckets, the host and the roles. Then the key, generated by hand and stored.
 2. The check and publish jobs for downloads, apt and dnf. With the layout settled, a bucket policy
-   refuses to overwrite the files that never change. Until then only the job prevents it.
+   refuses to overwrite the files that never change. Until then only the job prevents it. Written;
+   the bucket policy is in `infra/main.tf`, to be applied by hand.
 3. Proof with a throwaway package. It also checks that these are refused: a run from another
    branch, a missing file, an extra file, and a file changed between the two jobs.
 4. Homebrew, AUR and winget, with the first real app.
@@ -168,11 +195,21 @@ package and open the winget pull requests is not decided.
   to the host.
 - While indexes upload, an apt or dnf client can read an old index with a new one and report a
   mismatch. Running the update again fixes it.
+- Once a run records its version, older versions of that app are refused, even if the run never
+  finishes. A version that should not go out is replaced by a newer one.
+- The bucket policy also refuses a copy onto a path that never changes, so an earlier object
+  version there is restored by deleting the current one and uploading it with `If-None-Match`.
 
 ## Not verified
 
 Each is settled in the build step that needs it.
 
-- That `reprepro` offers only the newest version by default, and works without earlier packages
-  present locally.
 - That the GitHub settings above behave as documented on the Free plan.
+- That S3 accepts the bucket policy's `NotResource` deny. AWS documents `NotResource` for IAM
+  policies and the `s3:if-none-match` key for bucket policies, but shows no bucket policy that
+  uses `NotResource`.
+- That `aws s3 cp` reports a missing object with `(404)`, which the publish job reads as "not
+  published yet". Any other failure stops the run.
+
+Settled by `scripts/test.sh`: `reprepro` offers only the newest version by default and works
+without earlier packages present locally.
