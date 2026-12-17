@@ -32,12 +32,12 @@ winget logins would be copied into each app.
 Each app has one file here. The field names are a proposal.
 
 ```yaml
-# apps/starman.yml
+# apps/starman-desktop.yml
 name: Starman
 description: Run and watch many browser sessions at once
 homepage: https://starman.ufosoft.app
 channels: [homebrew, apt, dnf, aur, winget]
-packages: [starman]
+packages: [starman-desktop]
 files:
   - Starman-{version}-arm64.dmg
   - Starman-{version}-x86_64.AppImage

@@ -24,16 +24,17 @@ published with different content. To finish a run that stopped partway, run the 
 One pull request with `apps/<app>.yml` and the app's upload role in `infra/main.tf`:
 
 ```yaml
+# apps/starman-desktop.yml
 name: Starman
 description: Run and watch many browser sessions at once
 homepage: https://starman.ufosoft.app
 channels: [apt, dnf]
-packages: [starman]
+packages: [starman-desktop]
 files:
   - Starman-{version}-arm64.dmg
   - Starman-{version}-x86_64.AppImage
-  - starman_{version}_amd64.deb
-  - starman-{version}.x86_64.rpm
+  - Starman-{version}-amd64.deb
+  - Starman-{version}-x86_64.rpm
   - latest-mac.yml
 ```
 
