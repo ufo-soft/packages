@@ -47,10 +47,13 @@ locals {
   }
 
   # GitHub issues ID-augmented OIDC claims: the subject names the owner and repository with their
-  # IDs (gh api repos/ufo-soft/packages). IAM refuses a job_workflow_ref pattern that starts with a
-  # wildcard, so that one anchors on the names and matches with or without the IDs.
+  # IDs (gh api repos/ufo-soft/packages). Its docs do not say whether job_workflow_ref does too, so
+  # both exact forms are listed. A wildcard would also match other owners' repositories.
   oidc_repository = "ufo-soft@174381133/packages@1501086101"
-  oidc_workflow   = "ufo-soft*/packages*/.github/workflows/publish.yml@refs/heads/main"
+  oidc_workflows = [
+    for repository in ["ufo-soft/packages", local.oidc_repository] :
+    "${repository}/.github/workflows/publish.yml@refs/heads/main"
+  ]
 }
 
 # ---- Buckets ----
@@ -304,12 +307,18 @@ data "aws_iam_policy_document" "assume" {
       values   = ["repo:${local.oidc_repository}:${each.value}"]
     }
 
-    # The environment subject carries no ref, so this is what keeps another branch's copy of the
-    # workflow out of the publish role.
+    # The branch that started the run. The environment subject carries no ref, and job_workflow_ref
+    # names only the file the job is defined in, which a run from another branch could call.
     condition {
-      test     = "StringLike"
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:ref"
+      values   = ["refs/heads/main"]
+    }
+
+    condition {
+      test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:job_workflow_ref"
-      values   = [local.oidc_workflow]
+      values   = local.oidc_workflows
     }
   }
 }
