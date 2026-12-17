@@ -7,7 +7,7 @@ set -euo pipefail
 
 die() { echo "error: $*" >&2; exit 1; }
 
-work=$1
+work=$(cd "$1" && pwd)
 repo=$(cd "$(dirname "$0")/.." && pwd)
 public_key=${PUBLIC_KEY:-$repo/keys/ufosoft.asc}
 url=https://packages.ufosoft.app
