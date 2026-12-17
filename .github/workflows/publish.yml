@@ -1,0 +1,180 @@
+name: Publish
+
+run-name: Publish ${{ inputs.app }} ${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: The app, as named under apps/
+        required: true
+        type: string
+      version:
+        description: The version, X.Y.Z
+        required: true
+        type: string
+
+# One run at a time, later runs waiting in order. GitHub's default queue keeps only one waiting run.
+concurrency:
+  group: publish
+  queue: max
+
+permissions: {}
+
+# Naming bash turns on pipefail, which the default shell leaves off.
+defaults:
+  run:
+    shell: bash
+
+env:
+  APP: ${{ inputs.app }}
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      sums: ${{ steps.check.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate the inputs
+        run: scripts/check.sh
+
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.CHECK_ROLE_ARN }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+
+      # aws s3 cp gives each file the object's upload time, which check.sh reports.
+      - name: Fetch the staged files
+        env:
+          STAGING_BUCKET: ${{ vars.STAGING_BUCKET }}
+        run: |
+          mkdir staged
+          aws s3 cp --recursive --no-progress "s3://$STAGING_BUCKET/$APP/$VERSION/" staged/
+
+      - name: Check the staged files
+        id: check
+        run: |
+          scripts/check.sh staged sums >>"$GITHUB_STEP_SUMMARY"
+          { echo 'sums<<EOF'; cat sums; echo EOF; } >>"$GITHUB_OUTPUT"
+
+  publish:
+    needs: check
+    runs-on: ubuntu-24.04
+    environment: publish
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      HOST_BUCKET: ${{ vars.HOST_BUCKET }}
+      STAGING_BUCKET: ${{ vars.STAGING_BUCKET }}
+      REPREPRO_BUCKET: ${{ vars.REPREPRO_BUCKET }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the packaging tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends reprepro createrepo-c rpm
+
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.PUBLISH_ROLE_ARN }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+
+      - name: Fetch the staged files again
+        env:
+          SUMS: ${{ needs.check.outputs.sums }}
+        run: |
+          mkdir -p work/staged
+          aws s3 cp --recursive --no-progress "s3://$STAGING_BUCKET/$APP/$VERSION/" work/staged/
+          scripts/check.sh work/staged work/sums >/dev/null
+          printf '%s\n' "$SUMS" | diff - work/sums \
+            || { echo "error: the staged files changed after the check job"; exit 1; }
+
+      # The host's copy of a file this version publishes is compared, or reused for a signed rpm.
+      - name: Fetch what is published
+        run: |
+          mkdir -p work/state work/host/rpm/repodata
+          aws s3 cp --recursive --no-progress "s3://$REPREPRO_BUCKET/" work/state/
+          aws s3 cp --recursive --no-progress "s3://$HOST_BUCKET/rpm/repodata/" work/host/rpm/repodata/
+          scripts/route.sh work/staged | while read -r name key; do
+            [[ $name == latest*.yml ]] && continue
+            if ! out=$(aws s3 cp --no-progress "s3://$HOST_BUCKET/$key" "work/host/$key" 2>&1); then
+              [[ $out == *'(404)'* ]] || { echo "$out"; exit 1; }
+            fi
+          done
+
+      - name: Load the signing key
+        env:
+          SIGNING_KEY_SECRET: ${{ vars.SIGNING_KEY_SECRET }}
+        run: |
+          GNUPGHOME=$(mktemp -d "$RUNNER_TEMP/gnupg.XXXXXX")
+          export GNUPGHOME
+          echo "GNUPGHOME=$GNUPGHOME" >>"$GITHUB_ENV"
+          aws secretsmanager get-secret-value --secret-id "$SIGNING_KEY_SECRET" \
+            --query SecretString --output text | gpg --batch --quiet --import
+
+      - name: Sign and index
+        run: scripts/publish.sh work
+
+      - name: Remove the signing key
+        if: always()
+        run: |
+          if [[ -n ${GNUPGHOME:-} ]]; then
+            gpgconf --kill all
+            rm -rf "$GNUPGHOME"
+          fi
+
+      - name: Install from the new repositories
+        run: scripts/verify.sh work
+
+      # Order: the version first, so an older version is refused from here on; then packages and
+      # installers; then reprepro's database, so a later run of any app indexes these debs; then
+      # the indexes, which name only files already up; then the feeds. A rerun repeats each step.
+      - name: Record the version
+        run: aws s3 cp --no-progress "work/state/versions/$APP" "s3://$REPREPRO_BUCKET/versions/$APP"
+
+      - name: Upload the packages and installers
+        run: |
+          while read -r key; do
+            aws s3api put-object --bucket "$HOST_BUCKET" --key "$key" --body "work/site/$key" \
+              --if-none-match '*' --cache-control 'public, max-age=31536000, immutable' >/dev/null
+          done <work/upload/files
+
+      - name: Store reprepro's database
+        run: |
+          if [[ -d work/site/apt ]]; then
+            aws s3 cp --recursive --no-progress work/state/db/ "s3://$REPREPRO_BUCKET/db/"
+          fi
+
+      - name: Upload the indexes
+        run: |
+          while read -r key; do
+            aws s3 cp --no-progress --cache-control no-cache "work/site/$key" "s3://$HOST_BUCKET/$key"
+          done <work/upload/indexes
+
+      - name: Upload the feeds
+        run: |
+          while read -r key; do
+            aws s3 cp --no-progress --cache-control no-cache "work/site/$key" "s3://$HOST_BUCKET/$key"
+          done <work/upload/feeds
+
+      - name: Clear the cached indexes and feeds
+        env:
+          DISTRIBUTION_ID: ${{ vars.DISTRIBUTION_ID }}
+        run: |
+          aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION_ID" --query Invalidation.Id \
+            --output text --paths /ufosoft.asc /ufosoft.gpg '/apt/dists/*' '/rpm/repodata/*' \
+            /rpm/ufosoft.repo "/downloads/$APP/latest*"

@@ -54,6 +54,16 @@ locals {
     for repository in ["ufo-soft/packages", local.oidc_repository] :
     "${repository}/.github/workflows/publish.yml@refs/heads/main"
   ]
+
+  # Host paths that a publish run overwrites: the keys, the indexes and the update feeds.
+  mutable_paths = [
+    "ufosoft.asc",
+    "ufosoft.gpg",
+    "apt/dists/*",
+    "rpm/repodata/*",
+    "rpm/ufosoft.repo",
+    "downloads/*/latest*.yml",
+  ]
 }
 
 # ---- Buckets ----
@@ -148,6 +158,34 @@ data "aws_iam_policy_document" "host" {
       test     = "StringEquals"
       variable = "AWS:SourceArn"
       values   = [aws_cloudfront_distribution.host.arn]
+    }
+  }
+
+  # A published file is never replaced: every write outside the indexes, feeds and keys must carry
+  # If-None-Match, which fails if the key exists. A new path is covered until it is listed here.
+  statement {
+    sid           = "RefuseReplacingPublishedFiles"
+    effect        = "Deny"
+    actions       = ["s3:PutObject"]
+    not_resources = [for path in local.mutable_paths : "${aws_s3_bucket.this["host"].arn}/${path}"]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "Null"
+      variable = "s3:if-none-match"
+      values   = ["true"]
+    }
+
+    # True for PutObject and CompleteMultipartUpload, which create the object. The other multipart
+    # calls take no conditional header.
+    condition {
+      test     = "Bool"
+      variable = "s3:ObjectCreationOperation"
+      values   = ["true"]
     }
   }
 }
