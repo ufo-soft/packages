@@ -41,8 +41,17 @@ gh variable set CHECK_ROLE_ARN --body "$(terraform output -raw check_role_arn)"
 gh variable set PUBLISH_ROLE_ARN --body "$(terraform output -raw publish_role_arn)"
 ```
 
+## The publish environment
+
+Set this up on GitHub before `publish.yml` merges and before the key is stored. GitHub creates a
+missing environment without any protection the first time a job names it. The environment is called
+`publish`, with:
+
+- deployment branches limited to `main`;
+- the organization owners as required reviewers, with self-review allowed;
+- administrators not allowed to bypass the rules.
+
 ## The signing key
 
 Terraform creates the secret empty and never holds the key. The key is generated and stored by
-hand once the stack is applied and the `publish` environment exists with its approval step. GitHub
-creates a missing environment without one the first time a job names it.
+hand, after the stack is applied and the `publish` environment is set up.
