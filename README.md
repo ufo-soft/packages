@@ -11,7 +11,9 @@ design is in [`docs/design.md`](docs/design.md), the AWS side in [`infra/`](infr
 2. Start **Publish** under Actions, on `main`, with the app and the version (`X.Y.Z`).
 3. The check job lists each staged file's name, size, SHA-256 and upload time in the run summary,
    with the name, version and architecture of the package inside a `.deb` or `.rpm`.
-   Compare them with the app's release build, then approve the `publish` environment.
+   Find the app's release run for that version. Confirm it ran on the expected tag and that the
+   tag's commit is on the app's default branch, since anyone who can push a tag there can stage
+   files. Compare the checksums with that run's, then approve the `publish` environment.
 4. The publish job signs the Linux packages, installs them from the new repositories in an Ubuntu
    and a Fedora container, and uploads.
 
