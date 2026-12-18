@@ -32,10 +32,10 @@ channels: [apt, dnf]
 packages: [starman-desktop]
 files:
   - Starman-{version}-arm64.dmg
-  - Starman-{version}-x86_64.AppImage
+  - Starman-Setup-{version}-x64.exe
   - Starman-{version}-amd64.deb
   - Starman-{version}-x86_64.rpm
-  - latest-mac.yml
+  - Starman-{version}-x86_64.AppImage
 ```
 
 - `channels` takes `apt` and `dnf`. An app with a `.deb` needs `apt` and an app with `apt` needs
