@@ -9,9 +9,9 @@ The AWS side of https://packages.ufosoft.app, all in `main.tf`:
 - the bucket that holds reprepro's database (`db/`) and each app's newest version
   (`versions/<app>`) between runs;
 - the Secrets Manager secret for the GPG signing key;
-- the roles of the publish workflow's check and publish jobs.
-
-The per-app upload roles are not here yet. Each one comes with the first app workflow that uses it.
+- the roles of the publish workflow's check and publish jobs;
+- one upload role per app (`upload_apps`), which the app's release workflow assumes on its release
+  tags to write to its own folder in staging.
 
 The stack lives in the same AWS account as ufosoft-website and looks up two things owned by other
 stacks: the `ufosoft.app` hosted zone (starman-source's Terraform) and the GitHub OIDC provider (the
@@ -42,6 +42,16 @@ gh variable set DISTRIBUTION_ID --body "$(terraform output -raw distribution_id)
 gh variable set SIGNING_KEY_SECRET --body "$(terraform output -raw signing_key_secret)"
 gh variable set CHECK_ROLE_ARN --body "$(terraform output -raw check_role_arn)"
 gh variable set PUBLISH_ROLE_ARN --body "$(terraform output -raw publish_role_arn)"
+```
+
+An app's release workflow reads its role and the staging bucket as variables of its own repository.
+For the Starman desktop app:
+
+```sh
+gh variable set PACKAGES_UPLOAD_ROLE_ARN -R ufo-soft/starman-source \
+  --body "$(terraform output -json upload_role_arns | jq -r '."starman-desktop"')"
+gh variable set PACKAGES_STAGING_BUCKET -R ufo-soft/starman-source \
+  --body "$(terraform output -raw staging_bucket)"
 ```
 
 ## The publish environment

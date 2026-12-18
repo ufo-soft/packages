@@ -312,8 +312,9 @@ resource "aws_secretsmanager_secret" "signing_key" {
 }
 
 # ---- Roles ----
-# Both are assumed only by publish.yml on main in this repository. The account has one GitHub OIDC
-# provider, created by the website's stack, so this looks it up rather than creating another.
+# The check and publish roles are assumed only by publish.yml on main in this repository. The
+# account has one GitHub OIDC provider, created by the website's stack, so this looks it up rather
+# than creating another.
 
 data "aws_iam_openid_connect_provider" "github" {
   url = "https://token.actions.githubusercontent.com"
@@ -424,8 +425,89 @@ resource "aws_iam_role_policy" "publish" {
   policy = data.aws_iam_policy_document.publish.json
 }
 
+# ---- Upload roles ----
+# One per app, assumed by the app's release workflow on its release tags. It writes only to the
+# app's folder in staging. The publish run's approver checks what lands there.
+locals {
+  # repository is the subject prefix GitHub reports for it, after "repo:" (gh api
+  # repos/<owner>/<repo>/actions/oidc/customization/sub). A repository created or renamed after
+  # 2026-07-15 has the form owner@id/repo@id, as this one does (oidc_repository).
+  upload_apps = {
+    starman-desktop = {
+      repository    = "ufo-soft/starman-source"
+      repository_id = "1270509157"
+      workflow      = "release-desktop.yml"
+      tags          = "desktop-v*"
+    }
+  }
+}
+
+data "aws_iam_policy_document" "assume_upload" {
+  for_each = local.upload_apps
+
+  statement {
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+
+    principals {
+      type        = "Federated"
+      identifiers = [data.aws_iam_openid_connect_provider.github.arn]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringLike"
+      variable = "token.actions.githubusercontent.com:sub"
+      values   = ["repo:${each.value.repository}:ref:refs/tags/${each.value.tags}"]
+    }
+
+    # sub matches by name, which a deleted and recreated repository reuses; the id does not.
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:repository_id"
+      values   = [each.value.repository_id]
+    }
+
+    condition {
+      test     = "StringLike"
+      variable = "token.actions.githubusercontent.com:job_workflow_ref"
+      values   = ["${each.value.repository}/.github/workflows/${each.value.workflow}@refs/tags/${each.value.tags}"]
+    }
+  }
+}
+
+resource "aws_iam_role" "upload" {
+  for_each = local.upload_apps
+
+  name               = "ufosoft-packages-upload-${each.key}"
+  description        = "Assumed by ${each.key}'s release workflow to stage its files."
+  assume_role_policy = data.aws_iam_policy_document.assume_upload[each.key].json
+}
+
+data "aws_iam_policy_document" "upload" {
+  for_each = local.upload_apps
+
+  statement {
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.this["staging"].arn}/${each.key}/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "upload" {
+  for_each = local.upload_apps
+
+  name   = "ufosoft-packages-upload-${each.key}"
+  role   = aws_iam_role.upload[each.key].id
+  policy = data.aws_iam_policy_document.upload[each.key].json
+}
+
 # ---- Outputs ----
-# The publish workflow reads all but url as repository variables.
+# The publish workflow reads these as repository variables, except upload_role_arns, which each
+# app's repository reads, and url.
 
 output "host_bucket" {
   value = aws_s3_bucket.this["host"].id
@@ -453,6 +535,10 @@ output "check_role_arn" {
 
 output "publish_role_arn" {
   value = aws_iam_role.publish.arn
+}
+
+output "upload_role_arns" {
+  value = { for app, role in aws_iam_role.upload : app => role.arn }
 }
 
 output "url" {
