@@ -312,8 +312,9 @@ resource "aws_secretsmanager_secret" "signing_key" {
 }
 
 # ---- Roles ----
-# The check and publish roles are assumed only by publish.yml on main in this repository. The account has one GitHub OIDC
-# provider, created by the website's stack, so this looks it up rather than creating another.
+# The check and publish roles are assumed only by publish.yml on main in this repository. The
+# account has one GitHub OIDC provider, created by the website's stack, so this looks it up rather
+# than creating another.
 
 data "aws_iam_openid_connect_provider" "github" {
   url = "https://token.actions.githubusercontent.com"
@@ -424,12 +425,13 @@ resource "aws_iam_role_policy" "publish" {
   policy = data.aws_iam_policy_document.publish.json
 }
 
-# ---- Outputs ----
-# The publish workflow reads all but url as repository variables.
-
-# One upload role per app, assumed by the app's release workflow on its release tags. It writes
-# only to the app's folder in staging. The publish run's approver checks what lands there.
+# ---- Upload roles ----
+# One per app, assumed by the app's release workflow on its release tags. It writes only to the
+# app's folder in staging. The publish run's approver checks what lands there.
 locals {
+  # repository is the subject prefix GitHub reports for it, after "repo:" (gh api
+  # repos/<owner>/<repo>/actions/oidc/customization/sub). A repository created or renamed after
+  # 2026-07-15 has the form owner@id/repo@id, as this one does (oidc_repository).
   upload_apps = {
     starman-desktop = {
       repository    = "ufo-soft/starman-source"
@@ -502,6 +504,10 @@ resource "aws_iam_role_policy" "upload" {
   role   = aws_iam_role.upload[each.key].id
   policy = data.aws_iam_policy_document.upload[each.key].json
 }
+
+# ---- Outputs ----
+# The publish workflow reads these as repository variables, except upload_role_arns, which each
+# app's repository reads, and url.
 
 output "host_bucket" {
   value = aws_s3_bucket.this["host"].id
