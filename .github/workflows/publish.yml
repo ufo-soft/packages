@@ -197,7 +197,10 @@ jobs:
           (umask 077 && printf '%s\n' "$HOMEBREW_TAP_DEPLOY_KEY" >"$SSH_DIR/key")
           echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' \
             >"$SSH_DIR/known_hosts"
-          export GIT_SSH_COMMAND="ssh -i $SSH_DIR/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$SSH_DIR/known_hosts"
+          # The pinned key is the only one trusted: the runner's own list of host keys is not read.
+          export GIT_SSH_COMMAND="ssh -i '$SSH_DIR/key' -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$SSH_DIR/known_hosts' \
+            -o GlobalKnownHostsFile=/dev/null"
           scripts/tap.sh work git@github.com:ufo-soft/homebrew-tap.git
 
       - name: Remove the deploy key
