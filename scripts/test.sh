@@ -10,7 +10,7 @@ t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 mkdir -p "$t/apps" "$t/staging" "$t/host" "$t/state"
 
-# The publish job's tools, as on GitHub's ubuntu-24.04 runner, with the yq it ships.
+# The publish job's tools, as on GitHub's ubuntu-24.04 runner, with the git and yq it ships.
 docker build -q -t ufopkg-tools - >/dev/null <<'DOCKERFILE'
 FROM ubuntu:24.04
 RUN apt-get update -qq \
@@ -25,6 +25,9 @@ RUN arch=$(dpkg --print-architecture) \
  && curl -fsSLo /usr/local/bin/yq "https://github.com/mikefarah/yq/releases/download/v4.55.1/yq_linux_$arch" \
  && echo "$sum  /usr/local/bin/yq" | sha256sum -c --quiet \
  && chmod +x /usr/local/bin/yq
+RUN apt-get update -qq \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git >/dev/null \
+ && rm -rf /var/lib/apt/lists/*
 DOCKERFILE
 
 n=0
@@ -46,6 +49,14 @@ tools 'export GNUPGHOME=$(mktemp -d)
   gpg --batch --quiet --passphrase "" --quick-gen-key "Other <other@example.invalid>" rsa3072 sign never
   gpg --armor --export other@example.invalid >/t/other.asc' 2>/dev/null
 export PUBLIC_KEY=/t/public.asc
+
+# A bare repository with a README stands in for the Homebrew tap.
+tools 'git init --quiet --bare -b main /t/tap.git
+  git clone --quiet /t/tap.git /t/seed 2>/dev/null && echo tap >/t/seed/README.md
+  git -C /t/seed add README.md && git -C /t/seed -c user.name=Test -c user.email=test@example.invalid \
+    commit --quiet -m seed && git -C /t/seed push --quiet origin HEAD:main'
+tap_head() { tools 'git -C /t/tap.git rev-parse main'; }
+seeded=$(tap_head)
 
 # stage APP VERSION [SALT]: a deb and an rpm for both architectures, plus an AppImage and a feed for
 # alpha. SALT changes the content but not the version. DEB_NAME, DEB_FIELD, RPM_NAME and RPM_TAG
@@ -107,7 +118,18 @@ files:
 YAML
 done
 printf '%s\n' '  - Alpha-{version}.AppImage' '  - latest-linux.yml' >>"$t/apps/alpha.yml"
-sed 's/\[apt, dnf\]/[apt, dnf, homebrew]/' "$t/apps/beta.yml" >"$t/apps/gamma.yml"
+cat >"$t/apps/gamma.yml" <<'YAML'
+name: Test gamma
+description: Test app
+homepage: https://example.invalid
+channels: [homebrew]
+files:
+  - Gamma-{version}-arm64.dmg
+homebrew:
+  file: Gamma-{version}-arm64.dmg
+  app: Gamma.app
+  arch: arm64
+YAML
 
 # run APP VERSION: the workflow's two jobs. BETWEEN runs after the check job; STOP_AFTER=files ends
 # the uploads after the packages, as a failed step would.
@@ -141,6 +163,7 @@ run() {
   if [[ -d $w/site/apt ]]; then cp -R "$w/state/db" "$t/state/"; fi
   while read -r key; do put "$w/site/$key" "$t/host/$key"; done <"$w/upload/indexes"
   while read -r key; do put "$w/site/$key" "$t/host/$key"; done <"$w/upload/feeds"
+  tools '/repo/scripts/tap.sh work file:///t/tap.git' >/dev/null
 }
 
 # expect_error PATTERN APP VERSION: the run stops with an error matching PATTERN.
@@ -283,9 +306,77 @@ ok "an older version stops the run"
 
 expect_error "app '../alpha' is not a valid app name" ../alpha 1.2.0
 expect_error "version '1.3.0-rc.1' is not X.Y.Z" alpha 1.3.0-rc.1
-stage gamma 1.0.0
-expect_error "channel 'homebrew' in apps/gamma.yml is not supported yet" gamma 1.0.0
+sed 's/\[apt, dnf\]/[apt, dnf, aur]/' "$t/apps/beta.yml" >"$t/apps/delta.yml"
+expect_error "channel 'aur' in apps/delta.yml is not supported yet" delta 1.0.0
 ok "invalid inputs and an unsupported channel stop the run"
+
+[[ $(tap_head) == "$seeded" ]] || fail "an app without the homebrew channel changed the tap"
+ok "an app without the homebrew channel never touches the tap"
+
+# stage_dmg VERSION: gamma's one file, a dmg.
+stage_dmg() {
+  mkdir -p "$t/staging/gamma/$1"
+  echo "dmg $1" >"$t/staging/gamma/$1/Gamma-$1-arm64.dmg"
+}
+# expect_cask VERSION: the tap's last commit is for VERSION, with the checksum of the host's dmg.
+expect_cask() {
+  local sum
+  sum=$(shasum -a 256 "$t/host/downloads/gamma/Gamma-$1-arm64.dmg" | cut -d' ' -f1)
+  [[ $(tools 'git -C /t/tap.git log -1 --format=%s main') == "gamma $1" ]] || fail "no commit for gamma $1"
+  [[ $(tools 'git -C /t/tap.git show main:Casks/gamma.rb') == "$(cat <<CASK
+cask "gamma" do
+  version "$1"
+  sha256 "$sum"
+
+  url "https://packages.ufosoft.app/downloads/gamma/Gamma-#{version}-arm64.dmg"
+  name "Test gamma"
+  desc "Test app"
+  homepage "https://example.invalid/"
+
+  depends_on arch: :arm64
+  depends_on :macos
+
+  app "Gamma.app"
+end
+CASK
+)" ]] || fail "the cask for gamma $1: $(tools 'git -C /t/tap.git show main:Casks/gamma.rb')"
+}
+
+stage_dmg 1.0.0
+run gamma 1.0.0
+expect_cask 1.0.0
+ok "a publish with the homebrew channel writes the cask"
+
+stage_dmg 1.1.0
+run gamma 1.1.0
+expect_cask 1.1.0
+ok "a newer version updates the cask"
+
+before=$(tap_head)
+run gamma 1.1.0
+[[ $(tap_head) == "$before" ]] || fail "the rerun made a commit in the tap"
+ok "a rerun makes no commit in the tap"
+
+# bad_cask ERROR SED_SCRIPT: apps/gamma.yml changed by SED_SCRIPT, which check.sh refuses.
+bad_cask() {
+  sed "$2" "$t/apps/gamma.yml" >"$t/apps/bad.yml"
+  expect_error "$1" bad 1.0.0
+}
+bad_cask 'has the homebrew channel but no homebrew block' '/^homebrew:/,$d'
+bad_cask 'has a homebrew block but not the homebrew channel' 's/^channels: .*/channels: []/'
+bad_cask "homebrew file 'Other-{version}.dmg' in apps/bad.yml is not listed" \
+  's/^  file: .*/  file: Other-{version}.dmg/'
+bad_cask "x' in apps/bad.yml is not listed in files" \
+  's/^  file: .*/  file: "Gamma-{version}-arm64.dmg\\nx"/'
+bad_cask "homebrew file 'Gamma-{version}-arm64.zip' in apps/bad.yml must contain {version} and end" \
+  's/arm64\.dmg/arm64.zip/'
+bad_cask "homebrew app '../Gamma.app' in apps/bad.yml is not a plain name" 's|^  app: .*|  app: ../Gamma.app|'
+bad_cask "homebrew app 'Gamma' in apps/bad.yml is not a plain name" 's/^  app: .*/  app: Gamma/'
+bad_cask "homebrew arch 'x86_64' in apps/bad.yml is not arm64 or intel" 's/^  arch: .*/  arch: x86_64/'
+bad_cask "name 'Test \"gamma' in apps/bad.yml may hold only" 's/^name: .*/name: Test "gamma/'
+bad_cask "homebrew app 'G#{1}.app' in apps/bad.yml is not a plain name" "s/^  app: .*/  app: 'G#{1}.app'/"
+bad_cask "description 'Test #{1}' in apps/bad.yml must start" "s/^description: .*/description: 'Test #{1}'/"
+ok "a homebrew block that is missing, unneeded or holds a bad value stops the run"
 
 stage alpha 1.3.0
 PUBLIC_KEY=/t/other.asc expect_error 'the signing key is not the one in other.asc' alpha 1.3.0

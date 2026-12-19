@@ -178,3 +178,34 @@ jobs:
           aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION_ID" --query Invalidation.Id \
             --output text --paths /ufosoft.asc /ufosoft.gpg '/apt/dists/*' '/rpm/repodata/*' \
             /rpm/ufosoft.repo "/downloads/$APP/latest*"
+
+      # Last, once the files are live. The deploy key can write to the tap repository and nothing else.
+      - name: Update the Homebrew tap
+        env:
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: |
+          if [[ -z $(yq '.channels[] | select(. == "homebrew")' "apps/$APP.yml") ]]; then
+            echo "apps/$APP.yml does not have the homebrew channel"
+            exit 0
+          fi
+          if [[ -z $HOMEBREW_TAP_DEPLOY_KEY ]]; then
+            echo "error: the publish environment has no HOMEBREW_TAP_DEPLOY_KEY"
+            exit 1
+          fi
+          SSH_DIR=$(mktemp -d "$RUNNER_TEMP/ssh.XXXXXX")
+          echo "SSH_DIR=$SSH_DIR" >>"$GITHUB_ENV"
+          (umask 077 && printf '%s\n' "$HOMEBREW_TAP_DEPLOY_KEY" >"$SSH_DIR/key")
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' \
+            >"$SSH_DIR/known_hosts"
+          # The pinned key is the only one trusted: the runner's own list of host keys is not read.
+          export GIT_SSH_COMMAND="ssh -i '$SSH_DIR/key' -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$SSH_DIR/known_hosts' \
+            -o GlobalKnownHostsFile=/dev/null"
+          scripts/tap.sh work git@github.com:ufo-soft/homebrew-tap.git
+
+      - name: Remove the deploy key
+        if: always()
+        run: |
+          if [[ -n ${SSH_DIR:-} ]]; then
+            rm -rf "$SSH_DIR"
+          fi

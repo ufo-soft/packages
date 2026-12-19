@@ -1,8 +1,9 @@
 # Design
 
-**Status:** proposed 2026-12-17. Build step 1 (Terraform and the key) is applied. Step 2 (the
-publish workflow for downloads, apt and dnf) is written and passes `scripts/test.sh`; it has not
-run on GitHub or AWS. "Agreed" sections were decided before this record was written. "Proposed"
+**Status:** proposed 2026-12-17. Build steps 1 to 3 are done: the Terraform and the key are applied,
+and the publish workflow for downloads, apt and dnf ran on GitHub and AWS with a throwaway package.
+The Homebrew part of step 4 is written and passes `scripts/test.sh` against a local repository; it
+has not pushed to GitHub. "Agreed" sections were decided before this record was written. "Proposed"
 sections are open to change in review. "Settled" marks what step 2 decided.
 
 This repository publishes UFO Soft's apps to `packages.ufosoft.app` and updates their listings in
@@ -172,12 +173,22 @@ files are deleted after 30 days.
 
 The publish job updates these last, once the files are live.
 
-- **Homebrew:** a cask in `ufo-soft/homebrew-tap`, which does not exist yet.
+- **Homebrew:** a cask in the public repository `ufo-soft/homebrew-tap`, which users add with
+  `brew tap ufo-soft/tap`. For an app with the `homebrew` channel, the job's last step writes
+  `Casks/<app>.rb` from the app's file and the SHA-256 of the dmg it just published, and commits
+  and pushes it only if it changed, so a rerun changes nothing. It pushes over SSH with a deploy
+  key that can write to the tap only, stored as the `publish` environment's secret
+  `HOMEBREW_TAP_DEPLOY_KEY`, and checks GitHub's host key against a fixed copy. The cask never
+  goes back a version: the job refuses a version older than the app's newest before it uploads
+  anything, and nothing else writes to the tap.
 - **AUR:** a `-bin` package built from the deb.
 - **winget:** a pull request to Microsoft's public repository, which Microsoft reviews.
 
 Each needs a login, stored as a secret on the `publish` environment. Which accounts own the AUR
 package and open the winget pull requests is not decided.
+
+The values from the app's file that go into the cask are checked against strict patterns first, so
+none can end a Ruby string. A description that does not fit is refused, not rewritten.
 
 ## Build order (proposed)
 
@@ -188,7 +199,9 @@ package and open the winget pull requests is not decided.
    with apt and dnf, and an upgrade between them worked. These were refused: a run from another
    branch, a missing file, an extra file, and a file changed between the two jobs. The test app
    was removed afterwards.
-4. Homebrew, AUR and winget, with the first real app.
+4. Homebrew, AUR and winget, with the first real app. Homebrew is written and passes
+   `scripts/test.sh`; no app has the channel yet, since the Starman desktop app's dmg is unsigned.
+   AUR and winget are not built.
 
 ## Known limits
 
@@ -214,6 +227,8 @@ Each is settled in the build step that needs it.
   uses `NotResource`.
 - That `aws s3 cp` reports a missing object with `(404)`, which the publish job reads as "not
   published yet". Any other failure stops the run.
+- That the deploy key can push to the tap from the runner. `scripts/test.sh` pushes to a local
+  repository, without SSH.
 
 Settled by `scripts/test.sh`: `reprepro` offers only the newest version by default and works
 without earlier packages present locally.
