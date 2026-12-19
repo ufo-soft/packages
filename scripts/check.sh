@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Usage: APP=<app> VERSION=<X.Y.Z> check.sh [STAGED_DIR SUMS_FILE]
-# Validates the inputs and, given a directory, its files and the packages in them against
-# apps/<app>.yml. Writes the files' checksums to SUMS_FILE and a Markdown table of them to stdout.
+# Validates the inputs and apps/<app>.yml and, given a directory, its files and the packages in
+# them against apps/<app>.yml. Writes the files' checksums to SUMS_FILE and a Markdown table of them
+# to stdout.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -12,12 +13,11 @@ apps_dir=${APPS_DIR:-$(dirname "$0")/../apps}
 [[ -f $apps_dir/$APP.yml ]] || die "apps/$APP.yml does not exist"
 [[ ${VERSION:-} =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
   || die "version '${VERSION:-}' is not X.Y.Z"
-(($# == 0)) && exit 0
-staged=$1 sums=$2
 
-channel_list=$(yq '.channels[]' "$apps_dir/$APP.yml")
-package_list=$(yq '.packages[]' "$apps_dir/$APP.yml")
-file_list=$(yq '.files[]' "$apps_dir/$APP.yml")
+app_file=$apps_dir/$APP.yml
+channel_list=$(yq '.channels[]' "$app_file")
+package_list=$(yq '.packages[]' "$app_file")
+file_list=$(yq '.files[]' "$app_file")
 channels=()
 packages=()
 patterns=()
@@ -25,8 +25,8 @@ patterns=()
 [[ -z $package_list ]] || mapfile -t packages <<<"$package_list"
 [[ -z $file_list ]] || mapfile -t patterns <<<"$file_list"
 for channel in "${channels[@]}"; do
-  [[ $channel == apt || $channel == dnf ]] \
-    || die "channel '$channel' in apps/$APP.yml is not supported yet; only apt and dnf are"
+  [[ $channel == apt || $channel == dnf || $channel == homebrew ]] \
+    || die "channel '$channel' in apps/$APP.yml is not supported yet; only apt, dnf and homebrew are"
 done
 ((${#patterns[@]})) || die "apps/$APP.yml lists no files"
 
@@ -46,6 +46,41 @@ listed '\.deb$' && ! has apt && die "apps/$APP.yml lists a .deb but not the apt 
 listed '\.rpm$' && ! has dnf && die "apps/$APP.yml lists an .rpm but not the dnf channel"
 has apt && ! listed '\.deb$' && die "apps/$APP.yml has the apt channel but lists no .deb"
 has dnf && ! listed '\.rpm$' && die "apps/$APP.yml has the dnf channel but lists no .rpm"
+
+# Each value here goes into a Ruby string in the cask, so none may hold a quote, a backslash or #{.
+homebrew_block=$(yq '.homebrew | tag' "$app_file")
+if ! has homebrew; then
+  [[ $homebrew_block == '!!null' ]] \
+    || die "apps/$APP.yml has a homebrew block but not the homebrew channel"
+else
+  [[ $homebrew_block == '!!map' ]] \
+    || die "apps/$APP.yml has the homebrew channel but no homebrew block"
+  field() { yq "$1 // \"\"" "$app_file"; }
+  title=$(field .name) description=$(field .description) homepage=$(field .homepage)
+  cask_file=$(field .homebrew.file) bundle=$(field .homebrew.app) arch=$(field .homebrew.arch)
+  [[ $title =~ ^[A-Za-z0-9][A-Za-z0-9\ .+-]*$ ]] \
+    || die "name '$title' in apps/$APP.yml may hold only letters, digits, spaces and . + -"
+  [[ $homepage =~ ^https://[a-z0-9.-]+(/[A-Za-z0-9._~/-]*)?$ ]] \
+    || die "homepage '$homepage' in apps/$APP.yml is not a plain https URL"
+  grep -qxF -- "$cask_file" < <(printf '%s\n' "${patterns[@]}") \
+    || die "homebrew file '$cask_file' in apps/$APP.yml is not listed in files"
+  [[ $cask_file == *'{version}'* ]] \
+    || die "homebrew file '$cask_file' in apps/$APP.yml must contain {version}"
+  [[ $bundle =~ ^[A-Za-z0-9][A-Za-z0-9\ ._+-]*\.app$ ]] \
+    || die "homebrew app '$bundle' in apps/$APP.yml is not a plain name ending in .app"
+  [[ -z $arch || $arch == arm64 || $arch == intel ]] \
+    || die "homebrew arch '$arch' in apps/$APP.yml is not arm64 or intel"
+
+  # The start, end and length that Homebrew asks of a cask's desc. `brew style` checks the rest.
+  bad="description '$description' in apps/$APP.yml"
+  [[ $description =~ ^[A-Z0-9][A-Za-z0-9\ ,\'-]*[A-Za-z0-9]$ ]] \
+    || die "$bad must start with a capital letter or a digit, end with a letter or a digit, and hold" \
+      "only letters, digits, spaces, commas, apostrophes and hyphens"
+  ((${#description} <= 80)) || die "$bad is longer than 80 characters"
+fi
+
+(($# == 0)) && exit 0
+staged=$1 sums=$2
 
 missing=$(comm -23 <(printf '%s\n' "${expected[@]}" | sort) <(find "$staged" -mindepth 1 -printf '%P\n' | sort))
 unlisted=$(comm -13 <(printf '%s\n' "${expected[@]}" | sort) <(find "$staged" -mindepth 1 -printf '%P\n' | sort))
