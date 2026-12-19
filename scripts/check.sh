@@ -62,10 +62,14 @@ else
     || die "name '$title' in apps/$APP.yml may hold only letters, digits, spaces and . + -"
   [[ $homepage =~ ^https://[a-z0-9.-]+(/[A-Za-z0-9._~/-]*)?$ ]] \
     || die "homepage '$homepage' in apps/$APP.yml is not a plain https URL"
-  grep -qxF -- "$cask_file" < <(printf '%s\n' "${patterns[@]}") \
-    || die "homebrew file '$cask_file' in apps/$APP.yml is not listed in files"
-  [[ $cask_file == *'{version}'* ]] \
-    || die "homebrew file '$cask_file' in apps/$APP.yml must contain {version}"
+  # A whole-value match: each entry of files is one line, so a value with a newline matches none.
+  in_files=
+  for pattern in "${patterns[@]}"; do
+    [[ $pattern != "$cask_file" ]] || in_files=1
+  done
+  [[ $in_files ]] || die "homebrew file '$cask_file' in apps/$APP.yml is not listed in files"
+  [[ $cask_file == *'{version}'*.dmg ]] \
+    || die "homebrew file '$cask_file' in apps/$APP.yml must contain {version} and end in .dmg"
   [[ $bundle =~ ^[A-Za-z0-9][A-Za-z0-9\ ._+-]*\.app$ ]] \
     || die "homebrew app '$bundle' in apps/$APP.yml is not a plain name ending in .app"
   [[ -z $arch || $arch == arm64 || $arch == intel ]] \

@@ -64,7 +64,7 @@ The `homebrew` channel publishes a cask named after the app file, `starman-deskt
 ```yaml
 channels: [apt, dnf, homebrew]
 homebrew:
-  file: Starman-{version}-arm64.dmg # one of files, downloaded from /downloads/<app>/
+  file: Starman-{version}-arm64.dmg # one of files, a dmg, downloaded from /downloads/<app>/
   app: Starman.app # the bundle inside the dmg
   arch: arm64 # optional, arm64 or intel; without it the cask installs on any Mac
 ```

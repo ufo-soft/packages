@@ -366,6 +366,10 @@ bad_cask 'has the homebrew channel but no homebrew block' '/^homebrew:/,$d'
 bad_cask 'has a homebrew block but not the homebrew channel' 's/^channels: .*/channels: []/'
 bad_cask "homebrew file 'Other-{version}.dmg' in apps/bad.yml is not listed" \
   's/^  file: .*/  file: Other-{version}.dmg/'
+bad_cask "x' in apps/bad.yml is not listed in files" \
+  's/^  file: .*/  file: "Gamma-{version}-arm64.dmg\\nx"/'
+bad_cask "homebrew file 'Gamma-{version}-arm64.zip' in apps/bad.yml must contain {version} and end" \
+  's/arm64\.dmg/arm64.zip/'
 bad_cask "homebrew app '../Gamma.app' in apps/bad.yml is not a plain name" 's|^  app: .*|  app: ../Gamma.app|'
 bad_cask "homebrew app 'Gamma' in apps/bad.yml is not a plain name" 's/^  app: .*/  app: Gamma/'
 bad_cask "homebrew arch 'x86_64' in apps/bad.yml is not arm64 or intel" 's/^  arch: .*/  arch: x86_64/'
